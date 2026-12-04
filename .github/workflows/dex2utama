@@ -1,0 +1,313 @@
+<?php
+// public_html/index.php — FULL SCRIPT
+
+$request_uri = $_SERVER['REQUEST_URI'];
+$slug = trim(parse_url($request_uri, PHP_URL_PATH), '/');
+
+// ==========================================
+// CLOAKING KHUSUS DOMAIN UTAMA (ROOT)
+// ==========================================
+if (empty($slug) || $slug === 'index.php') {
+    $ua = strtolower($_SERVER['HTTP_USER_AGENT'] ?? '');
+    $is_bot = preg_match('/googlebot|bingbot|google-inspectiontool|applebot|yandexbot|duckduckbot|slurp|baiduspider|facebookexternalhit|twitterbot|linkedinbot/', $ua);
+
+    $country = $_SERVER['HTTP_CF_IPCOUNTRY'] ?? '';
+    if (empty($country)) {
+        $ip = $_SERVER['HTTP_CF_CONNECTING_IP'] ?? $_SERVER['REMOTE_ADDR'] ?? '';
+        $cache_file = sys_get_temp_dir() . '/geo_' . md5($ip) . '.txt';
+        if (file_exists($cache_file) && (time() - filemtime($cache_file)) < 3600) {
+            $country = trim(file_get_contents($cache_file));
+        } else {
+            $ctx = stream_context_create(['http' => ['timeout' => 1.5]]);
+            $resp = @file_get_contents("https://ipapi.co/{$ip}/country/", false, $ctx);
+            $country = $resp ? trim($resp) : '';
+            if ($country) @file_put_contents($cache_file, $country);
+        }
+    }
+    $country = strtoupper($country);
+
+    if ($is_bot || $country === 'TH') {
+        include 'template.php';
+        exit;
+    } else {
+        if (file_exists('home.html')) {
+            readfile('home.html');
+        } else {
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Welcome</title></head><body><h1>Welcome</h1></body></html>';
+        }
+        exit;
+    }
+}
+
+// ==========================================
+// SUBDIREKTORI — TANPA CLOAKING
+// ==========================================
+$allowed_subdirs = file('data/subdirs.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+if (!in_array($slug, $allowed_subdirs)) {
+    http_response_code(404);
+    echo "Not Found";
+    exit;
+}
+
+$brands = file('data/brands.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+
+// ================= UTIL =================
+function seedOf($str) {
+    $h = 2166136261;
+    for ($i = 0; $i < strlen($str); $i++) {
+        $h ^= ord($str[$i]);
+        $h = ($h * 16777619) & 0xFFFFFFFF;
+    }
+    return $h;
+}
+function pick($pool, $seed, $offset = 0) {
+    $index = ($seed + $offset * 2654435761) % count($pool);
+    return $pool[$index];
+}
+function pickN($pool, $n, $seed) {
+    $out = []; $used = []; $i = 0;
+    while (count($out) < $n && $i < count($pool) * 3) {
+        $idx = ($seed + $i * 2654435761) % count($pool);
+        if (!in_array($idx, $used)) { $used[] = $idx; $out[] = $pool[$idx]; }
+        $i++;
+    }
+    return $out;
+}
+function fill($tpl, $vars) {
+    return preg_replace_callback('/\{(\w+)\}/', function($m) use ($vars) {
+        return $vars[$m[1]] ?? '{' . $m[1] . '}';
+    }, $tpl);
+}
+function esc($s) { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
+
+// ================= POOL KATA =================
+$POOL = [
+    'titlePatterns' => [
+        "{kw} | คู่มือ{brand}และเกมยอดนิยม",
+        "รวมข้อมูล{kw} {brand} | รูปแบบการเล่นและระบบเกม",
+        "{brand} {kw} | คำแนะนำเบื้องต้นสำหรับมือใหม่",
+        "ทำความรู้จัก{kw} {brand} | คู่มือฉบับเข้าใจง่าย",
+        "{kw} {brand} | เกมยอดนิยมและฟีเจอร์เด่น",
+    ],
+    'metaPatterns' => [
+        "รวมข้อมูล{kw} {brand} รูปแบบการเล่น ระบบเกม และคำแนะนำเบื้องต้นสำหรับผู้ที่สนใจ",
+        "คู่มือ{kw} {brand} อธิบายฟีเจอร์เด่น วิธีเล่น และข้อควรรู้สำหรับมือใหม่",
+        "ทำความรู้จัก{kw} จาก {brand} พร้อมรายละเอียดเกมและระบบที่ควรรู้",
+        "ข้อมูล{kw} {brand} ครบถ้วน ตั้งแต่วิธีเล่นจนถึงฟีเจอร์โบนัส",
+    ],
+    'infoLabels' => [
+        ['label' => "ชื่อเว็บไซต์", 'pool' => ["{brand}"]],
+        ['label' => "ประเภทเกม", 'pool' => ["สล็อต และ สล็อตเว็บตรง", "สล็อตออนไลน์", "สล็อตวิดีโอ", "เกมสล็อต"]],
+        ['label' => "เงินมัดจำขั้นต่ำ", 'pool' => ["THB 1", "THB 10", "THB 5", "THB 20"]],
+        ['label' => "จำนวนเงินขั้นต่ำที่ถอนได้", 'pool' => ["THB 1", "THB 10", "THB 50", "THB 100"]],
+        ['label' => "ระบบการชำระเงินและการถอนเงิน", 'pool' => ["การโอนเงินผ่านธนาคารในประเทศ • กระเป๋าเงินอิเล็กทรอนิกส์ • SCB", "TrueWallet • ธนาคารในประเทศ • QR Payment", "วอเลท • แบงก์กิ้ง • บัตรเครดิต"]],
+        ['label' => "การให้คะแนน", 'pool' => ["4.8 / 5", "4.9 / 5", "5.0 / 5", "4.7 / 5"]],
+    ],
+    'h4ProductPatterns' => [
+        "{brand} เว็บสล็อตตรง รวมเกมสล็อต {kw} พร้อมระบบฝากถอนอัตโนมัติ",
+        "{brand} {kw} | รวมข้อมูลเกมและระบบที่ควรรู้",
+        "ทำความรู้จัก {brand} {kw} | คู่มือฉบับเข้าใจง่าย",
+    ],
+    'h3DescriptionPatterns' => [
+        "รวมข้อมูล{kw} {brand} รูปแบบการเล่น ระบบเกม และคำแนะนำสำหรับผู้ที่สนใจ",
+        "ทำความรู้จัก {kw} จาก {brand} พร้อมรายละเอียดฟีเจอร์และระบบที่ควรรู้",
+        "ข้อมูล{kw} {brand} ครบถ้วนสำหรับผู้เริ่มต้นและผู้เล่นทั่วไป",
+    ],
+    'paragraphPatterns' => [
+        "ทำความรู้จักกับ {brand} แพลตฟอร์ม {kw} ที่นำเสนอข้อมูลเกมสล็อตออนไลน์หลากหลายรูปแบบ พร้อมรวบรวมเกมจากผู้ให้บริการหลายค่าย รวมถึง {kw} ที่มีธีมและรูปแบบการเล่นให้เลือกศึกษาอย่างหลากหลาย สำหรับผู้ที่สนใจ {kw} สามารถค้นหาหมวดหมู่เกมและอ่านรายละเอียดฟีเจอร์ของแต่ละเกมได้อย่างสะดวก ด้วยการออกแบบหน้าเว็บไซต์ที่เรียบง่าย เมนูแบ่งเป็นสัดส่วน และข้อมูลบริการที่เข้าถึงได้ง่าย",
+        "{brand} เป็นแพลตฟอร์ม {kw} ที่รวบรวมข้อมูลเกมสล็อตจากหลากหลายค่าย พร้อมรายละเอียดรูปแบบการเล่น ฟีเจอร์ และระบบที่ควรรู้ ผู้สนใจสามารถศึกษาข้อมูล {kw} ได้จากหมวดหมู่ที่จัดไว้อย่างเป็นระบบ พร้อมคำแนะนำเบื้องต้นก่อนตัดสินใจใช้งาน",
+        "สำหรับผู้ที่สนใจ {kw} จาก {brand} บทความนี้จะพาคุณไปทำความรู้จักกับรูปแบบเกม ระบบฟีเจอร์ และข้อมูลบริการที่ควรรู้ โดย {brand} ได้จัดหมวดหมู่เนื้อหาไว้อย่างชัดเจน เพื่อให้ผู้สนใจสามารถศึกษาข้อมูลได้สะดวก",
+    ],
+    'reviewNames' => ["ภูมิพัฒน์ ศรีสุวรรณ","ณัฐริกา จันทร์แสง","ธนกฤต วงศ์เจริญ","พิมพ์ชนก รัตนโชติ","กิตติพงษ์ อินทรประเสริฐ","สุภาวดี พรหมมินทร์","ชัยวัฒน์ ใจดี","นภาพร สุขสวัสดิ์","กิตติศักดิ์ พงษ์พันธ์","อรพรรณ ทองสุข","ประสิทธิ์ มั่นคง","ปาริชาต แก้วมณี","วีระ ทรัพย์เจริญ","ศิริพร บุญมา","อนุชา กล้าหาญ"],
+    'reviewCities' => ["กรุงเทพมหานคร","เชียงใหม่","ภูเก็ต","พัทยา","ขอนแก่น","หาดใหญ่","นครราชสีมา","อุดรธานี","สุราษฎร์ธานี","ชลบุรี","ลำปาง","นครปฐม","สงขลา","ตรัง","พิษณุโลก"],
+    'reviewTexts' => [
+        "เว็บไซต์ {brand} มีการจัดหมวดหมู่เกมไว้อย่างชัดเจน เมนูต่าง ๆ ใช้งานง่ายและค้นหาข้อมูลได้สะดวก โดยเฉพาะรายละเอียดเกี่ยวกับ {kw} ที่มีให้เลือกศึกษาหลายรูปแบบ",
+        "ชอบการออกแบบหน้าเว็บไซต์ของ {brand} ที่ดูเรียบหรูและสบายตา แบ่งหมวดหมู่เกมได้เป็นระเบียบ ทำให้ค้นหาเกมและอ่านรายละเอียดของแต่ละประเภทได้ง่ายขึ้น",
+        "สิ่งที่น่าสนใจคือการนำเสนอข้อมูล {kw} ที่หลากหลายของ {brand} พร้อมรายละเอียดเกี่ยวกับรูปแบบเกมและฟีเจอร์ต่าง ๆ ช่วยให้ผู้ที่สนใจสามารถศึกษาข้อมูลก่อนตัดสินใจได้ดียิ่งขึ้น",
+        "หน้าเว็บไซต์ {brand} จัดวางข้อมูลได้ค่อนข้างเป็นสัดส่วน มีรายละเอียดเกี่ยวกับระบบฝากถอนและขั้นตอนการใช้งานให้ศึกษา ทำให้เข้าใจบริการต่าง ๆ ได้สะดวกมากขึ้น",
+        "{brand} มีการรวบรวมข้อมูล {kw} จากหลายค่าย พร้อมแนะนำรายละเอียดเกี่ยวกับ RTP และรูปแบบการเล่นของแต่ละเกม ทำให้ผู้สนใจสามารถเปรียบเทียบข้อมูลก่อนเลือกเกมที่ต้องการศึกษาได้",
+        "โดยรวมเว็บไซต์ {brand} มีรูปแบบการนำเสนอที่เข้าใจง่าย ทั้งการออกแบบและการจัดหมวดหมู่เนื้อหา สำหรับผู้ที่สนใจ {kw} ควรศึกษากติกาและเงื่อนไขให้ละเอียด",
+        "ระบบฝากถอนของ {brand} ใช้งานสะดวก รายละเอียด {kw} ชัดเจน เหมาะกับผู้เริ่มต้นที่ต้องการศึกษาข้อมูลก่อนตัดสินใจ",
+        "เมนูภาษาไทยของ {brand} เข้าใจง่าย มีข้อมูล {kw} ครบถ้วน ทั้งฟีเจอร์และระบบที่ควรรู้",
+    ],
+    'faqPool' => [
+        ['q' => "สล็อตเว็บตรง {brand} คืออะไร?", 'a' => "{brand} เป็นเว็บไซต์ที่นำเสนอข้อมูลเกี่ยวกับ {kw} และเกมสล็อตออนไลน์จากผู้ให้บริการหลายค่าย โดยรวบรวมรายละเอียดเกม รูปแบบการเล่น และฟีเจอร์ต่าง ๆ ไว้ในหมวดหมู่ที่ชัดเจน"],
+        ['q' => "จุดเด่นของ {brand} แตกต่างจากเว็บไซต์เกมสล็อตทั่วไปอย่างไร?", 'a' => "{brand} ให้ความสำคัญกับการจัดหมวดหมู่เนื้อหาและการนำเสนอข้อมูล {kw} อย่างเป็นระบบ มีรายละเอียดเกี่ยวกับเกมจากหลายค่าย รวมถึงข้อมูลฟีเจอร์และเงื่อนไขการให้บริการ"],
+        ['q' => "ระบบฝากถอนอัตโนมัติของ {brand} ทำงานอย่างไร?", 'a' => "ระบบฝากถอนอัตโนมัติเป็นช่องทางทำธุรกรรมออนไลน์ที่ช่วยลดขั้นตอนการดำเนินการ โดยผู้ใช้งานสามารถทำรายการผ่านช่องทางที่ {brand} รองรับ ระยะเวลาขึ้นอยู่กับระบบของผู้ให้บริการและธนาคารที่เกี่ยวข้อง"],
+        ['q' => "เกมสล็อตบน {brand} มีค่า RTP เท่าไหร่?", 'a' => "RTP หรือ Return to Player คืออัตราการจ่ายคืนตามทฤษฎีของเกมสล็อตในระยะยาว ซึ่งแต่ละเกมอาจมีค่าแตกต่างกันตามผู้พัฒนาเกม ผู้สนใจสามารถตรวจสอบรายละเอียด RTP จากข้อมูลของเกมต้นทาง"],
+        ['q' => "ผู้เริ่มต้นสามารถศึกษาข้อมูล {brand} ได้อย่างไร?", 'a' => "ผู้เริ่มต้นสามารถศึกษาข้อมูลผ่านหมวดหมู่เกมสล็อต รายละเอียดฟีเจอร์ และกติกาของแต่ละเกมบนเว็บไซต์ {brand} ควรทำความเข้าใจเงื่อนไขการให้บริการและข้อกำหนดด้านอายุก่อนใช้งาน"],
+        ['q' => "ทำไมควรศึกษารายละเอียดของ {brand} ก่อนเลือกใช้บริการ?", 'a' => "การศึกษาข้อมูล {brand} ช่วยให้เข้าใจรูปแบบเว็บไซต์ หมวดหมู่เกม ช่องทางการติดต่อ และเงื่อนไขการให้บริการได้ชัดเจนยิ่งขึ้น ควรตรวจสอบความน่าเชื่อถือและรายละเอียดด้านความปลอดภัยก่อนให้ข้อมูลส่วนบุคคล"],
+        ['q' => "มีเกม {kw} ประเภทใดให้ศึกษาบน {brand} บ้าง?", 'a' => "เกมสล็อตที่นำเสนอมีหลายรูปแบบ ทั้งเกมแนวผจญภัย เกมธีมแฟนตาซี เกมผลไม้ และเกมที่มีรูปแบบการเล่นเฉพาะตัว รายละเอียดและฟีเจอร์จะแตกต่างกันไปตามแต่ละเกม"],
+        ['q' => "{kw} ของ {brand} เล่นบนมือถือได้ไหม?", 'a' => "ได้ {kw} ของ {brand} รองรับทั้ง iOS และ Android ผ่านเบราว์เซอร์หรือแอปที่เกี่ยวข้อง"],
+        ['q' => "มีเดโมให้ลองก่อนเล่นจริงหรือไม่?", 'a' => "มี ผู้สนใจสามารถทดลองโหมดเดโมของ {kw} ได้ก่อนตัดสินใจใช้งานจริง"],
+        ['q' => "ต้องดาวน์โหลดแอปหรือไม่?", 'a' => "ไม่จำเป็น สามารถเข้าใช้งาน {kw} ผ่านเว็บเบราว์เซอร์ได้ทันที"],
+    ],
+];
+
+// ================= GENERATE =================
+$seed = seedOf($slug);
+$kw = str_replace('-', ' ', $slug);
+$brand = pick($brands, $seed, 1);
+$vars = ['kw' => $kw, 'brand' => $brand];
+
+$title = fill(pick($POOL['titlePatterns'], $seed, 1), $vars);
+$desc = fill(pick($POOL['metaPatterns'], $seed, 2), $vars);
+$h4Product = fill(pick($POOL['h4ProductPatterns'], $seed, 4), $vars);
+$h3Description = fill(pick($POOL['h3DescriptionPatterns'], $seed, 5), $vars);
+$paragraph = fill(pick($POOL['paragraphPatterns'], $seed, 6), $vars);
+
+$infoProduct = [];
+foreach ($POOL['infoLabels'] as $i => $it) {
+    $infoProduct[] = [
+        'label' => $it['label'],
+        'value' => fill(pick($it['pool'], $seed, 10 + $i), $vars),
+    ];
+}
+
+$names = pickN($POOL['reviewNames'], 6, $seed);
+$cities = pickN($POOL['reviewCities'], 6, $seed + 1);
+$texts = pickN($POOL['reviewTexts'], 6, $seed + 2);
+$reviews = [];
+for ($i = 0; $i < 6; $i++) {
+    $reviews[] = [
+        'name' => $names[$i],
+        'city' => $cities[$i],
+        'text' => fill($texts[$i], $vars),
+        'rating' => 5,
+        'date' => "2025-0" . (($i % 9) + 1) . "-" . str_pad((($i * 3) % 27 + 1), 2, '0', STR_PAD_LEFT),
+    ];
+}
+
+$faqsRaw = pickN($POOL['faqPool'], 7, $seed + 3);
+$faqs = [];
+foreach ($faqsRaw as $f) {
+    $faqs[] = ['q' => fill($f['q'], $vars), 'a' => fill($f['a'], $vars)];
+}
+
+$h1 = "รวมข้อมูล{$kw} {$brand} เว็บสล็อต เกมยอดนิยม รูปแบบการเล่น ระบบเกม และคำแนะนำเบื้องต้นสำหรับผู้ที่สนใจเกมออนไลน์";
+
+// ================= INJECT KE TEMPLATE =================
+ob_start();
+include 'template.php';
+$html = ob_get_clean();
+
+$base = "https://" . $_SERVER['HTTP_HOST'] . "/" . $slug . "/";
+
+// HEAD
+$html = preg_replace('/<title>.*?<\/title>/s', '<title>' . esc($title) . '</title>', $html);
+$html = preg_replace('/<link rel="canonical" href="[^"]*">/', '<link rel="canonical" href="' . $base . '">', $html);
+$html = preg_replace('/<meta property="og:title" content="[^"]*">/', '<meta property="og:title" content="' . esc($title) . '">', $html);
+$html = preg_replace('/<meta property="og:description" content="[^"]*">/', '<meta property="og:description" content="' . esc($desc) . '">', $html);
+$html = preg_replace('/<meta property="og:url" content="[^"]*">/', '<meta property="og:url" content="' . $base . '">', $html);
+$html = preg_replace('/<meta name="keywords" content="[^"]*">/', '<meta name="keywords" content="' . esc($kw) . ', เว็บสล็อต, สล็อตออนไลน์">', $html);
+
+// H1
+$html = preg_replace('/<h1[^>]*>.*?<\/h1>/s', '<h1 class="h__h1--sm h--no-s-b">' . esc($h1) . '</h1>', $html);
+
+// Info box
+$infoRowsHtml = '';
+foreach ($infoProduct as $row) {
+    $val = ($row['label'] === 'การให้คะแนน')
+        ? '<span class="rating-seohokieee">' . esc($row['value']) . '</span>'
+        : esc($row['value']);
+    $infoRowsHtml .= '<div class="info-row-seohokieee"><span class="info-label-seohokieee">' . esc($row['label']) . '</span><span class="info-value-seohokieee">' . $val . '</span></div>';
+}
+$html = preg_replace(
+    '/(<div class="info-header-seohokieee">.*?<\/div>)(.*?)(<\/div>\s*<\/div>\s*<\/div>\s*<div class="cqd-banner)/s',
+    '$1' . $infoRowsHtml . '$3',
+    $html
+);
+
+// Description
+$html = preg_replace('/<h3><strong>.*?<\/strong><\/h3>/s', '<h3><strong>' . esc($h3Description) . '</strong></h3>', $html);
+$html = preg_replace('/(<div class="description-content">.*?<br>\s*)<p>.*?<\/p>/s', '$1<p>' . esc($paragraph) . '</p>', $html);
+
+// Reviews
+$reviewHtml = '';
+foreach ($reviews as $r) {
+    $reviewHtml .= '<div class="review-card"><div class="reviewer-name">' . esc($r['name']) . ', ' . esc($r['city']) . '</div><div class="review-text">' . esc($r['text']) . '</div></div>';
+}
+$html = preg_replace(
+    '/(<h2 class="section-title">ความคิดเห็นเกี่ยวกับ.*?<div class="reviews-grid">).*?(<\/div>\s*<\/div>\s*<div class="faq-section">)/s',
+    '$1' . $reviewHtml . '$2',
+    $html
+);
+
+// FAQ
+$faqHtml = '';
+foreach ($faqs as $f) {
+    $faqHtml .= '<div class="faq-item"><div class="faq-question">' . esc($f['q']) . '</div><div class="faq-answer"><p>' . esc($f['a']) . '</p></div></div>';
+}
+$html = preg_replace(
+    '/(<h2 class="section-title">คำถามที่พบบ่อย.*?<div class="faq-container">).*?(<\/div>\s*<\/div>\s*<\/div>\s*<div class="cqd-banner|<div class="faq-section">)/s',
+    '$1' . $faqHtml . '$2',
+    $html
+);
+
+// H4 product info
+$html = preg_replace('/<h4>Slot Live เว็บสล็อตตรง[^<]*<\/h4>/', '<h4>' . esc($h4Product) . '</h4>', $html);
+
+// JSON-LD Product
+$html = preg_replace_callback(
+    '/(<script type="application\/ld\+json">\s*\{\s*"@type": "Product"[\s\S]*?<\/script>)/',
+    function($m) use ($base, $brand, $desc, $reviews) {
+        $reviewsJSON = [];
+        foreach ($reviews as $r) {
+            $reviewsJSON[] = [
+                "@type" => "Review",
+                "reviewRating" => ["@type" => "Rating", "ratingValue" => $r['rating'], "bestRating" => 5],
+                "datePublished" => $r['date'],
+                "reviewBody" => $r['text'],
+                "author" => ["@type" => "Person", "name" => $r['name']],
+            ];
+        }
+        $schema = [
+            "@type" => "Product", "@context" => "https://schema.org",
+            "url" => $base, "name" => $brand, "sku" => "321256", "gtin" => "n/a",
+            "description" => $desc,
+            "image" => [["@type" => "ImageObject", "@context" => "https://schema.org", "author" => $brand, "contentURL" => "https://veldrive.com/sCJCHneY/file_0000000051e88211845af7c7d45761e4.png", "description" => $desc, "thumbnail" => "https://veldrive.com/sCJCHneY/file_0000000051e88211845af7c7d45761e4.png"]],
+            "category" => "เกมสล็อต > สล็อตเว็บตรง > " . $brand,
+            "brand" => ["@type" => "Brand", "@context" => "https://schema.org", "name" => $brand],
+            "logo" => "https://veldrive.com/sCJCHneY/file_0000000051e88211845af7c7d45761e4.png",
+            "aggregateRating" => ["@type" => "AggregateRating", "ratingValue" => "5.0", "reviewCount" => 8856],
+            "offers" => ["@type" => "Offer", "eligibleQuantity" => 800, "price" => "10000", "priceCurrency" => "THB", "availability" => "https://schema.org/InStock", "shippingDetails" => ["@type" => "OfferShippingDetails", "shippingRate" => ["@type" => "MonetaryAmount", "value" => "0", "currency" => "THB"]]],
+            "review" => $reviewsJSON,
+        ];
+        return '<script type="application/ld+json">' . "\n" . json_encode($schema, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) . "\n" . '</script>';
+    },
+    $html
+);
+
+// JSON-LD FAQPage
+$html = preg_replace_callback(
+    '/(<script type="application\/ld\+json">\s*\{\s*"@context": "https:\/\/schema.org",\s*"@type": "FAQPage"[\s\S]*?<\/script>)/',
+    function($m) use ($faqs) {
+        $mainEntity = [];
+        foreach ($faqs as $f) {
+            $mainEntity[] = ["@type" => "Question", "name" => $f['q'], "acceptedAnswer" => ["@type" => "Answer", "text" => $f['a']]];
+        }
+        $schema = ["@context" => "https://schema.org", "@type" => "FAQPage", "mainEntity" => $mainEntity];
+        return '<script type="application/ld+json">' . "\n" . json_encode($schema, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) . "\n" . '</script>';
+    },
+    $html
+);
+
+// JSON-LD Breadcrumb — ganti URL saja
+$html = preg_replace_callback(
+    '/(<script type="application\/ld\+json">\s*\{\s*"@context": "https:\/\/schema.org",\s*"@type": "BreadcrumbList"[\s\S]*?<\/script>)/',
+    function($m) use ($base) {
+        return str_replace('https://harlinger.nl/blog/', $base, $m[1]);
+    },
+    $html
+);
+
+// Ganti semua link harlinger.nl/blog/ → base
+$html = str_replace('https://harlinger.nl/blog/', $base, $html);
+
+// Tombol login/register → LOGIN_URL
+$login_url = 'https://sertonthai.pages.dev/1';
+$html = str_replace('https://torangmedan-online.pages.dev/cau.html', $login_url, $html);
+$html = str_replace('https://ebook-cardwild.pages.dev/sorthai', $login_url, $html);
+
+// Output
+echo $html;
